@@ -65,6 +65,23 @@ def test_main_window_and_all_windows(controller, qt_app):
     window.close()
 
 
+def test_app_start_and_quit_saves_running_session(qt_app, tmp_path, monkeypatch):
+    from dappp.app.application import DapppApp
+    from dappp.data.database import Database
+
+    db_path = tmp_path / "app.db"
+    monkeypatch.setenv("DAPPP_DB", str(db_path))
+    app = DapppApp(qt_app)
+    app.controller.start_session()
+    app._allow_window_close()
+    app._on_about_to_quit()  # what Qt calls on Cmd+Q
+    app.window.close()
+
+    db = Database(db_path)
+    assert db.sessions.list_running() == []
+    db.close()
+
+
 def test_tray_icons_render(controller):
     assert not windows_icon("idle").isNull()
     assert not mac_menu_bar_icon("running", "25:13").isNull()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 
+from PySide6.QtCore import QEvent, QObject
 from PySide6.QtWidgets import QApplication, QMessageBox, QStyleFactory, QSystemTrayIcon
 
 from dappp import APP_NAME, __version__
@@ -15,11 +16,25 @@ from dappp.core.timeutils import format_duration
 from dappp.data.database import Database, default_db_path
 
 
+class QuitEventFilter(QObject):
+    """Notices the application-wide Quit event (Cmd+Q, Quit from the Dock, log out)."""
+
+    def __init__(self, on_quit):
+        super().__init__()
+        self._on_quit = on_quit
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Quit:
+            self._on_quit()
+        return False  # let Qt continue with the normal handling
+
+
 class DapppApp:
     """Owns all long-living objects of the running app."""
 
     def __init__(self, qt_app: QApplication):
         self.qt_app = qt_app
+        self._quit_filter = QuitEventFilter(self._allow_window_close)
         self.db = Database(default_db_path())
         self.controller = AppController(self.db)
         recovered = self.controller.sessions.recover_after_crash()
@@ -35,6 +50,9 @@ class DapppApp:
             qt_app.setQuitOnLastWindowClosed(True)
 
         qt_app.aboutToQuit.connect(self._on_about_to_quit)
+        # Cmd+Q / "Quit" in the Dock sends a Quit event and closes all windows first.
+        # Let the main window really close in that case (normally it only hides).
+        qt_app.installEventFilter(self._quit_filter)
         self.window.show()
         if recovered:
             self._report_recovered(recovered)
@@ -51,6 +69,9 @@ class DapppApp:
                     f"It was saved up to the last known moment ({format_duration(seconds)})."
                 )
         QMessageBox.information(self.window, APP_NAME, "\n".join(lines))
+
+    def _allow_window_close(self) -> None:
+        self.window.allow_close = True
 
     def quit(self) -> None:
         """Quit from the tray menu. A running normal session is stopped first."""
@@ -69,6 +90,10 @@ class DapppApp:
         self.qt_app.quit()
 
     def _on_about_to_quit(self) -> None:
+        # A normal session still running (e.g. after Cmd+Q) is finished and saved.
+        session = self.controller.sessions.current()
+        if session is not None and self.controller.sessions.can_stop(session):
+            self.controller.sessions.stop()
         self.controller.shutdown()
         if self.tray:
             self.tray.hide()
