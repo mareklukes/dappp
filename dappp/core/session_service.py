@@ -42,6 +42,10 @@ class SessionService:
         self._db = db
         self._clock = clock
 
+    def now(self) -> datetime:
+        """Current time according to the service's clock (a fake clock in tests)."""
+        return self._clock()
+
     # ----------------------------------------------------------- timer
 
     def current(self) -> Session | None:
