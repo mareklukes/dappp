@@ -1,31 +1,28 @@
-"""Entries window: list of entries for a day, add / edit / delete."""
+"""Entries window: the entries of one day; tap one to edit it, + to add one."""
 
 from __future__ import annotations
 
 from datetime import date, timedelta
 
-from PySide6.QtCore import QDate
+from PySide6.QtCore import QDate, Qt
 from PySide6.QtWidgets import (
-    QDateEdit,
+    QCalendarWidget,
     QHBoxLayout,
-    QHeaderView,
+    QMenu,
     QMessageBox,
-    QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from dappp.app.controller import AppController
-from dappp.core.models import SessionMode
-from dappp.core.session_service import SessionError
 from dappp.core.timeutils import format_duration
 from dappp.ui import theme
-from dappp.ui.day_detail_dialog import session_rows
+from dappp.ui.components import Card, IconButton, Screen, Section, button
+from dappp.ui.day_detail_dialog import entry_row, session_rows
 from dappp.ui.entry_dialog import EntryDialog
 
-COLUMNS = ["From", "To", "Duration", "Category", "Description", "Source"]
+M = theme.MARGIN
 
 
 class EntriesWindow(QWidget):
@@ -33,59 +30,43 @@ class EntriesWindow(QWidget):
         super().__init__()
         self.controller = controller
         self.setWindowTitle("Entries – DAPPP")
-        self.resize(720, 460)
-        self._session_ids: list[int] = []
+        self.resize(theme.WINDOW_WIDTH, 760)
+        self._day = controller.today()
 
-        self.date_edit = QDateEdit()
-        self.date_edit.setCalendarPopup(True)
-        self.date_edit.setDisplayFormat("ddd dd.MM.yyyy")
-        self.date_edit.setDate(QDate(controller.today()))
-        self.date_edit.dateChanged.connect(self.refresh)
-        previous_button = QPushButton("◀")
-        previous_button.setToolTip("Previous day")
-        previous_button.clicked.connect(lambda: self._shift_day(-1))
-        next_button = QPushButton("▶")
-        next_button.setToolTip("Next day")
-        next_button.clicked.connect(lambda: self._shift_day(1))
-        today_button = QPushButton("Today")
+        self.screen_body = Screen("Entries")
+        today_button = button("Today", "plain")
         today_button.clicked.connect(lambda: self.set_day(self.controller.today()))
-
-        self.table = QTableWidget(0, len(COLUMNS))
-        self.table.setHorizontalHeaderLabels(COLUMNS)
-        self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
-        self.table.doubleClicked.connect(self._edit)
-        self.table.itemSelectionChanged.connect(self._update_buttons)
-
-        self.total_label = theme.muted_label()
-
-        add_button = QPushButton("Add entry…")
+        self.screen_body.bar_left.addWidget(today_button)
+        self.screen_body.bar_left.addStretch()
+        add_button = IconButton("plus", "accent", 22, "Add entry")
         add_button.clicked.connect(self._add)
-        self.edit_button = QPushButton("Edit…")
-        self.edit_button.clicked.connect(self._edit)
-        self.delete_button = QPushButton("Delete")
-        self.delete_button.clicked.connect(self._delete)
+        self.screen_body.bar_right.addWidget(add_button)
 
-        top = QHBoxLayout()
-        top.addWidget(previous_button)
-        top.addWidget(self.date_edit)
-        top.addWidget(next_button)
-        top.addWidget(today_button)
-        top.addStretch()
+        # --- day switcher: ‹  Friday, 4 December  ›
+        previous_button = IconButton("chevron.left", "accent", 20, "Previous day")
+        previous_button.clicked.connect(lambda: self._shift_day(-1))
+        next_button = IconButton("chevron.right", "accent", 20, "Next day")
+        next_button.clicked.connect(lambda: self._shift_day(1))
+        self.date_button = button("", "plain", strong=True)
+        self.date_button.setToolTip("Choose a day")
+        self.date_button.clicked.connect(self._pick_day)
+        switcher = Card()
+        row = QWidget()
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(4, 0, 4, 0)
+        row_layout.addWidget(previous_button)
+        row_layout.addWidget(self.date_button, 1)
+        row_layout.addWidget(next_button)
+        switcher.add(row)
 
-        bottom = QHBoxLayout()
-        bottom.addWidget(self.total_label)
-        bottom.addStretch()
-        bottom.addWidget(add_button)
-        bottom.addWidget(self.edit_button)
-        bottom.addWidget(self.delete_button)
+        self.list_section = Section("Entries")
+        self.screen_body.add(switcher)
+        self.screen_body.add(self.list_section)
+        self.screen_body.finish()
 
         layout = QVBoxLayout(self)
-        layout.addLayout(top)
-        layout.addWidget(self.table, 1)
-        layout.addLayout(bottom)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.screen_body)
 
         controller.data_changed.connect(self.refresh)
         self.refresh()
@@ -93,82 +74,80 @@ class EntriesWindow(QWidget):
     # ------------------------------------------------------------ data
 
     def day(self) -> date:
-        return self.date_edit.date().toPython()
+        return self._day
 
     def set_day(self, day: date) -> None:
-        self.date_edit.setDate(QDate(day))
+        self._day = day
+        self.refresh()
 
     def _shift_day(self, days: int) -> None:
         self.set_day(self.day() + timedelta(days=days))
 
+    def _pick_day(self) -> None:
+        menu = QMenu(self)
+        calendar = QCalendarWidget()
+        calendar.setGridVisible(False)
+        calendar.setVerticalHeaderFormat(QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader)
+        calendar.setSelectedDate(QDate(self._day))
+        calendar.setFirstDayOfWeek(Qt.DayOfWeek.Monday)
+        action = QWidgetAction(menu)
+        action.setDefaultWidget(calendar)
+        menu.addAction(action)
+        calendar.clicked.connect(lambda d: (menu.close(), self.set_day(d.toPython())))
+        menu.exec(self.date_button.mapToGlobal(self.date_button.rect().bottomLeft()))
+
     def refresh(self) -> None:
+        today = self.controller.today()
+        day = self._day
+        if day == today:
+            label = "Today"
+        elif day == today - timedelta(days=1):
+            label = "Yesterday"
+        else:
+            label = theme.short_date(day, year=day.year != today.year, weekday=True)
+        self.date_button.setText(label)
+
         categories = self.controller.category_map()
-        rows = session_rows(self.controller, self.day())
-        self._session_ids = [session.id for session, *_ in rows]
-        self.table.setRowCount(len(rows))
+        rows = session_rows(self.controller, day)
+        card = self.list_section.card
+        card.clear()
         total = 0.0
-        for r, (session, start_text, end_text, seconds) in enumerate(rows):
+        for session, start_text, end_text, seconds in rows:
             total += seconds
-            category = categories.get(session.category_id)
-            source = str(session.source)
-            if session.mode == SessionMode.TRESTACI:
-                source += " · Trestací mode"
-            values = [
-                start_text,
-                end_text,
-                format_duration(seconds),
-                category.name if category else "?",
-                session.description,
-                source,
-            ]
-            for c, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                if c == 3 and category:
-                    item.setIcon(theme.color_icon(category.color))
-                self.table.setItem(r, c, item)
-        self.table.resizeColumnsToContents()
-        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        self.total_label.setText(f"{len(rows)} entries · {format_duration(total)}")
-        self._update_buttons()
-
-    def _selected_session_id(self) -> int | None:
-        row = self.table.currentRow()
-        if not self.table.selectedItems() or row < 0 or row >= len(self._session_ids):
-            return None
-        return self._session_ids[row]
-
-    def _update_buttons(self) -> None:
-        session_id = self._selected_session_id()
-        session = self.controller.db.sessions.get(session_id) if session_id else None
-        editable = session is not None and not session.is_running
-        self.edit_button.setEnabled(editable)
-        self.delete_button.setEnabled(editable)
+            card.add(
+                entry_row(session, start_text, end_text, seconds, categories.get(session.category_id),
+                          on_click=lambda s=session.id: self._edit(s)),
+                M + 22,
+            )
+        if not rows:
+            empty = QVBoxLayout()
+            empty.setSpacing(4)
+            title = theme.text_label("No Entries", "headline")
+            title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            hint = theme.text_label("Tracked time and entries you add will show up here.", "subhead",
+                                    "secondary", wrap=True)
+            hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            add = button("Add Entry", "plain")
+            add.clicked.connect(self._add)
+            empty.addWidget(title)
+            empty.addWidget(hint)
+            empty.addWidget(add, 0, Qt.AlignmentFlag.AlignCenter)
+            card.add_padded(empty, (M, 24, M, 12))
+            self.list_section.set_footer("")
+        else:
+            count = len(rows)
+            self.list_section.set_footer(f"{count} {'entry' if count == 1 else 'entries'} · {format_duration(total)}")
 
     # ------------------------------------------------------------ actions
 
     def _add(self) -> None:
         EntryDialog(self.controller, self.day(), parent=self).exec()
 
-    def _edit(self) -> None:
-        session_id = self._selected_session_id()
-        session = self.controller.db.sessions.get(session_id) if session_id else None
+    def _edit(self, session_id: int) -> None:
+        session = self.controller.db.sessions.get(session_id)
         if session is None:
             return
         if session.is_running:
             QMessageBox.information(self, "DAPPP", "Stop the running session before editing it.")
             return
         EntryDialog(self.controller, self.day(), session, parent=self).exec()
-
-    def _delete(self) -> None:
-        session_id = self._selected_session_id()
-        if session_id is None:
-            return
-        answer = QMessageBox.question(self, "Delete entry", "Delete the selected entry?")
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            self.controller.sessions.delete_entry(session_id)
-        except SessionError as error:
-            QMessageBox.warning(self, "DAPPP", str(error))
-            return
-        self.controller.notify_changed()

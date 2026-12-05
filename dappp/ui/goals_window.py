@@ -2,26 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import date
-
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QSize, Qt
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QDateEdit,
-    QDialog,
-    QDialogButtonBox,
-    QFormLayout,
     QHBoxLayout,
-    QHeaderView,
     QLineEdit,
     QMessageBox,
-    QPushButton,
-    QSlider,
     QSpinBox,
-    QTableWidget,
-    QTableWidgetItem,
-    QTabWidget,
+    QStackedWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -30,47 +19,82 @@ from PySide6.QtWidgets import (
 from dappp.app.controller import AppController
 from dappp.core.models import Goal, GoalKind, LongTermGoal
 from dappp.ui import theme
+from dappp.ui.components import (
+    Icon,
+    IconButton,
+    Row,
+    Screen,
+    Section,
+    SegmentedControl,
+    Sheet,
+    Slider,
+    ToggleSwitch,
+    button,
+    form_row,
+)
+from dappp.ui.long_term_goals_widget import deadline_text
+
+M = theme.MARGIN
 
 
-def make_table(headers: list[str]) -> QTableWidget:
-    table = QTableWidget(0, len(headers))
-    table.setHorizontalHeaderLabels(headers)
-    table.verticalHeader().setVisible(False)
-    table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-    table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-    table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
-    table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-    return table
+def text_field_row(edit: QLineEdit) -> QWidget:
+    edit.setProperty("inline", True)
+    row = QWidget()
+    layout = QHBoxLayout(row)
+    layout.setContentsMargins(M, 0, M, 0)
+    layout.addWidget(edit)
+    return row
+
+
+def empty_state(title: str, hint: str, action: str | None = None, on_action=None) -> QVBoxLayout:
+    box = QVBoxLayout()
+    box.setSpacing(4)
+    for text, role, tone in ((title, "headline", None), (hint, "subhead", "secondary")):
+        label = theme.text_label(text, role, tone, wrap=True)
+        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        box.addWidget(label)
+    if action:
+        add = button(action, "plain")
+        add.clicked.connect(on_action)
+        box.addWidget(add, 0, Qt.AlignmentFlag.AlignCenter)
+    return box
+
+
+def confirm_delete(parent: QWidget, title: str, text: str) -> bool:
+    answer = QMessageBox.question(parent, title, text)
+    return answer == QMessageBox.StandardButton.Yes
 
 
 # ------------------------------------------------------------ standing goals
 
 
-class GoalDialog(QDialog):
+class GoalDialog(Sheet):
     """Add or edit a standing goal."""
 
     def __init__(self, controller: AppController, goal: Goal | None = None, parent=None):
-        super().__init__(parent)
+        super().__init__("Edit Goal" if goal else "New Goal", "Save" if goal else "Add", parent)
         self.controller = controller
         self.goal = goal
-        self.setWindowTitle("Edit goal" if goal else "New standing goal")
 
         self.title_edit = QLineEdit()
-        self.title_edit.setPlaceholderText("e.g. Math practice")
-        self.kind_combo = QComboBox()
-        self.kind_combo.addItem("Time goal (filled automatically)", GoalKind.TIME)
-        self.kind_combo.addItem("Checkbox goal (tick it off yourself)", GoalKind.CHECK)
+        self.title_edit.setPlaceholderText("Title, e.g. Math practice")
+        self.kind_control = SegmentedControl(["Time", "Checkbox"])
         self.category_combo = QComboBox()
+        self.category_combo.setProperty("inline", "value")
+        self.category_combo.setIconSize(QSize(10, 10))
         for category in controller.categories():
             self.category_combo.addItem(theme.color_icon(category.color), category.name, category.id)
         self.minutes_spin = QSpinBox()
+        self.minutes_spin.setProperty("inline", True)
         self.minutes_spin.setRange(1, 24 * 60)
-        self.minutes_spin.setSuffix(" min per day")
+        self.minutes_spin.setSuffix(" min")
         self.minutes_spin.setValue(30)
+        self.minutes_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        self.minutes_spin.setAlignment(Qt.AlignmentFlag.AlignRight)
 
         if goal:
             self.title_edit.setText(goal.title)
-            self.kind_combo.setCurrentIndex(self.kind_combo.findData(goal.kind))
+            self.kind_control.set_current(0 if goal.kind == GoalKind.TIME else 1, animate=False)
             if goal.category_id is not None:
                 index = self.category_combo.findData(goal.category_id)
                 if index < 0:  # archived category
@@ -81,30 +105,46 @@ class GoalDialog(QDialog):
             if goal.target_minutes:
                 self.minutes_spin.setValue(goal.target_minutes)
 
-        self.kind_combo.currentIndexChanged.connect(self._update_enabled)
-        self._update_enabled()
+        title_section = Section()
+        title_section.add(text_field_row(self.title_edit))
+        self.add(title_section)
 
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(self._save)
-        buttons.rejected.connect(self.reject)
+        self.kind_section = Section("Type")
+        self.kind_section.card.add_padded(self.kind_control, (12, 12, 12, 12))
+        self.add(self.kind_section)
 
-        form = QFormLayout(self)
-        form.addRow("Title:", self.title_edit)
-        form.addRow("Type:", self.kind_combo)
-        form.addRow("Category:", self.category_combo)
-        form.addRow("Target:", self.minutes_spin)
+        self.time_section = Section("Daily target")
+        self.time_section.add(form_row("Category", self.category_combo))
+        self.time_section.add(form_row("Minutes per day", self.minutes_spin))
+        self.add(self.time_section)
+
         if goal:
-            form.addRow("", theme.muted_label("Changes also apply to past days."))
-        form.addRow(buttons)
+            actions = Section(footer="Changes also apply to past days. Archive keeps the history.")
+            archive = button("Restore Goal" if goal.archived_at else "Archive Goal", "row")
+            archive.clicked.connect(self._toggle_archive)
+            delete = button("Delete Goal", "row", tone="red")
+            delete.clicked.connect(self._delete)
+            actions.add(archive)
+            actions.add(delete)
+            self.add(actions)
+
+        self.kind_control.current_changed.connect(lambda _i: self._update_kind())
+        self._update_kind()
 
     def _is_time_goal(self) -> bool:
-        return self.kind_combo.currentData() == GoalKind.TIME
+        return self.kind_control.current() == 0
 
-    def _update_enabled(self) -> None:
-        self.category_combo.setEnabled(self._is_time_goal())
-        self.minutes_spin.setEnabled(self._is_time_goal())
+    def _update_kind(self) -> None:
+        time_goal = self._is_time_goal()
+        self.time_section.setVisible(time_goal)
+        self.kind_section.set_footer(
+            "Filled automatically from the time you track in a category."
+            if time_goal else "You tick it off yourself every day."
+        )
+        self.adjustSize()
+
+    def on_confirm(self) -> None:
+        self._save()
 
     def _save(self) -> None:
         title = self.title_edit.text().strip()
@@ -117,7 +157,7 @@ class GoalDialog(QDialog):
             return
         goal = self.goal or Goal(None, title, GoalKind.CHECK, active_from=self.controller.today())
         goal.title = title
-        goal.kind = self.kind_combo.currentData()
+        goal.kind = GoalKind.TIME if is_time else GoalKind.CHECK
         goal.category_id = self.category_combo.currentData() if is_time else None
         goal.target_minutes = self.minutes_spin.value() if is_time else None
         if goal.id is None:
@@ -127,41 +167,41 @@ class GoalDialog(QDialog):
         self.controller.notify_changed()
         self.accept()
 
+    def _toggle_archive(self) -> None:
+        goal = self.goal
+        goal.archived_at = None if goal.archived_at else self.controller.today()
+        self.controller.db.goals.update(goal)
+        self.controller.notify_changed()
+        self.accept()
+
+    def _delete(self) -> None:
+        if confirm_delete(
+            self,
+            "Delete goal",
+            f"Delete “{self.goal.title}” completely?\n\n"
+            "Scores of past days will be recalculated without it. Use Archive to keep the history.",
+        ):
+            self.controller.db.goals.delete(self.goal.id)
+            self.controller.notify_changed()
+            self.accept()
+
 
 class StandingGoalsTab(QWidget):
     def __init__(self, controller: AppController):
         super().__init__()
         self.controller = controller
-        self._goal_ids: list[int] = []
-
-        self.table = make_table(["Title", "Type", "Target", "Active"])
-        self.table.doubleClicked.connect(self._edit)
-        self.show_archived = QCheckBox("Show archived")
-        self.show_archived.toggled.connect(self.refresh)
-
-        add_button = QPushButton("Add goal…")
-        add_button.clicked.connect(self._add)
-        edit_button = QPushButton("Edit…")
-        edit_button.clicked.connect(self._edit)
-        self.archive_button = QPushButton("Archive")
-        self.archive_button.setToolTip("Stop counting this goal from today on (past days keep it)")
-        self.archive_button.clicked.connect(self._toggle_archive)
-        delete_button = QPushButton("Delete")
-        delete_button.clicked.connect(self._delete)
-        self.table.itemSelectionChanged.connect(self._update_buttons)
-
-        buttons = QHBoxLayout()
-        buttons.addWidget(self.show_archived)
-        buttons.addStretch()
-        for button in (add_button, edit_button, self.archive_button, delete_button):
-            buttons.addWidget(button)
+        self.list_section = Section(footer="Standing goals repeat every day and make up 30 % of the daily score.")
+        self.show_archived = ToggleSwitch()
+        self.show_archived.toggled.connect(lambda _c: self.refresh())
+        archived_section = Section()
+        archived_section.add(Row("Show Archived", trailing=self.show_archived))
 
         layout = QVBoxLayout(self)
-        layout.addWidget(theme.muted_label(
-            "Standing goals repeat every day and make up 30 % of the daily score."
-        ))
-        layout.addWidget(self.table, 1)
-        layout.addLayout(buttons)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(theme.SECTION_GAP)
+        layout.addWidget(self.list_section)
+        layout.addWidget(archived_section)
+        layout.addStretch(1)
 
         controller.data_changed.connect(self.refresh)
         self.refresh()
@@ -169,122 +209,119 @@ class StandingGoalsTab(QWidget):
     def refresh(self) -> None:
         categories = self.controller.category_map()
         goals = self.controller.db.goals.list(include_archived=self.show_archived.isChecked())
-        self._goal_ids = [g.id for g in goals]
-        self.table.setRowCount(len(goals))
-        for row, goal in enumerate(goals):
+        card = self.list_section.card
+        card.clear()
+        if not goals:
+            card.add_padded(empty_state("No Standing Goals", "Add a goal you want to meet every day.",
+                                        "Add Goal", self._add), (M, 24, M, 12))
+        for goal in goals:
             if goal.kind == GoalKind.TIME:
                 category = categories.get(goal.category_id)
-                kind = "Time"
-                target = f"{goal.target_minutes} min of {category.name if category else '?'}"
+                subtitle = f"{goal.target_minutes} min of {category.name if category else '?'} a day"
+                leading = Icon("clock", "accent", 22)
             else:
-                kind, target = "Checkbox", "tick off daily"
-            active = f"since {goal.active_from.strftime('%d %b %Y')}"
+                subtitle = "Tick off every day"
+                leading = Icon("check.circle.outline", "accent", 22)
             if goal.archived_at:
-                active = f"archived {goal.archived_at.strftime('%d %b %Y')}"
-            for col, value in enumerate([goal.title, kind, target, active]):
-                self.table.setItem(row, col, QTableWidgetItem(value))
-        self.table.resizeColumnsToContents()
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self._update_buttons()
-
-    def _selected(self) -> Goal | None:
-        row = self.table.currentRow()
-        if not self.table.selectedItems() or not 0 <= row < len(self._goal_ids):
-            return None
-        return self.controller.db.goals.get(self._goal_ids[row])
-
-    def _update_buttons(self) -> None:
-        goal = self._selected()
-        self.archive_button.setText("Restore" if goal and goal.archived_at else "Archive")
+                subtitle = f"Archived {theme.short_date(goal.archived_at, year=True)}"
+                leading = Icon("archive", "tertiary", 22)
+            card.add(
+                Row(goal.title, subtitle, leading=leading, chevron=True,
+                    title_tone="secondary" if goal.archived_at else None,
+                    on_click=lambda g=goal.id: self._edit(g)),
+                M + 34,
+            )
 
     def _add(self) -> None:
         GoalDialog(self.controller, parent=self).exec()
 
-    def _edit(self) -> None:
-        goal = self._selected()
+    def _edit(self, goal_id: int) -> None:
+        goal = self.controller.db.goals.get(goal_id)
         if goal:
             GoalDialog(self.controller, goal, parent=self).exec()
-
-    def _toggle_archive(self) -> None:
-        goal = self._selected()
-        if not goal:
-            return
-        goal.archived_at = None if goal.archived_at else self.controller.today()
-        self.controller.db.goals.update(goal)
-        self.controller.notify_changed()
-
-    def _delete(self) -> None:
-        goal = self._selected()
-        if not goal:
-            return
-        answer = QMessageBox.question(
-            self,
-            "Delete goal",
-            f"Delete “{goal.title}” completely?\n\n"
-            "Scores of past days will be recalculated without it. "
-            "Use Archive to keep the history.",
-        )
-        if answer == QMessageBox.StandardButton.Yes:
-            self.controller.db.goals.delete(goal.id)
-            self.controller.notify_changed()
 
 
 # ----------------------------------------------------------- long-term goals
 
 
-class LongTermGoalDialog(QDialog):
+class LongTermGoalDialog(Sheet):
     def __init__(self, controller: AppController, goal: LongTermGoal | None = None, parent=None):
-        super().__init__(parent)
+        super().__init__("Edit Goal" if goal else "New Long-term Goal", "Save" if goal else "Add", parent)
         self.controller = controller
         self.goal = goal
-        self.setWindowTitle("Edit long-term goal" if goal else "New long-term goal")
 
         self.title_edit = QLineEdit()
-        self.title_edit.setPlaceholderText("e.g. Finish the DAPPP project")
-        self.has_deadline = QCheckBox("Has a deadline")
+        self.title_edit.setPlaceholderText("Title, e.g. Finish the project")
+        self.has_deadline = ToggleSwitch(True)
         self.deadline_edit = QDateEdit()
-        self.deadline_edit.setCalendarPopup(True)
-        self.deadline_edit.setDisplayFormat("dd.MM.yyyy")
+        self.deadline_edit.setProperty("inline", True)
+        self.deadline_edit.setDisplayFormat("d MMM yyyy")
+        self.deadline_edit.setButtonSymbols(QDateEdit.ButtonSymbols.NoButtons)
         self.deadline_edit.setDate(QDate(controller.today()).addMonths(1))
-        self.progress_slider = QSlider(Qt.Orientation.Horizontal)
-        self.progress_slider.setRange(0, 100)
-        self.progress_spin = QSpinBox()
-        self.progress_spin.setRange(0, 100)
-        self.progress_spin.setSuffix(" %")
-        self.progress_slider.valueChanged.connect(self.progress_spin.setValue)
-        self.progress_spin.valueChanged.connect(self.progress_slider.setValue)
+        self.progress_slider = Slider()
+        self.progress_value = theme.text_label("0 %", "body", "secondary")
+        self.progress_value.setMinimumWidth(48)
+        self.progress_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.progress_slider.valueChanged.connect(lambda v: self.progress_value.setText(f"{v} %"))
         self.notes_edit = QTextEdit()
-        self.notes_edit.setPlaceholderText("Notes (optional)")
-        self.notes_edit.setMaximumHeight(90)
+        self.notes_edit.setPlaceholderText("Notes")
+        self.notes_edit.setFixedHeight(96)
 
-        self.has_deadline.setChecked(True)
         if goal:
             self.title_edit.setText(goal.title)
             self.has_deadline.setChecked(goal.deadline is not None)
             if goal.deadline:
                 self.deadline_edit.setDate(QDate(goal.deadline))
-            self.progress_spin.setValue(goal.progress_percent)
+            self.progress_slider.setValue(goal.progress_percent)
             self.notes_edit.setPlainText(goal.notes)
-        self.has_deadline.toggled.connect(self.deadline_edit.setEnabled)
-        self.deadline_edit.setEnabled(self.has_deadline.isChecked())
 
+        title_section = Section()
+        title_section.add(text_field_row(self.title_edit))
+        self.add(title_section)
+
+        deadline_section = Section()
+        deadline_section.add(form_row("Deadline", self.has_deadline))
+        self.deadline_row = form_row("Date", self.deadline_edit)
+        deadline_section.add(self.deadline_row)
+        self.add(deadline_section)
+
+        progress_section = Section("Progress")
         progress_row = QHBoxLayout()
+        progress_row.setSpacing(12)
         progress_row.addWidget(self.progress_slider, 1)
-        progress_row.addWidget(self.progress_spin)
+        progress_row.addWidget(self.progress_value)
+        progress_section.card.add_padded(progress_row, (M, 10, M, 10))
+        self.add(progress_section)
 
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(self._save)
-        buttons.rejected.connect(self.reject)
+        notes_section = Section("Notes")
+        self.notes_edit.setProperty("inline", True)
+        notes_section.card.add_padded(self.notes_edit, (8, 4, 8, 4))
+        self.add(notes_section)
 
-        form = QFormLayout(self)
-        form.addRow("Title:", self.title_edit)
-        form.addRow("", self.has_deadline)
-        form.addRow("Deadline:", self.deadline_edit)
-        form.addRow("Progress:", progress_row)
-        form.addRow("Notes:", self.notes_edit)
-        form.addRow(buttons)
+        if goal:
+            actions = Section()
+            archive = button("Restore Goal" if goal.archived_at else "Archive Goal", "row")
+            archive.clicked.connect(self._toggle_archive)
+            delete = button("Delete Goal", "row", tone="red")
+            delete.clicked.connect(self._delete)
+            actions.add(archive)
+            actions.add(delete)
+            self.add(actions)
+
+        self.has_deadline.toggled.connect(self._update_deadline)
+        self._update_deadline()
+
+    # kept for code that expects a spin box
+    @property
+    def progress_spin(self) -> Slider:
+        return self.progress_slider
+
+    def _update_deadline(self) -> None:
+        self.deadline_row.setVisible(self.has_deadline.isChecked())
+        self.adjustSize()
+
+    def on_confirm(self) -> None:
+        self._save()
 
     def _save(self) -> None:
         title = self.title_edit.text().strip()
@@ -294,7 +331,7 @@ class LongTermGoalDialog(QDialog):
         goal = self.goal or LongTermGoal(None, title)
         goal.title = title
         goal.deadline = self.deadline_edit.date().toPython() if self.has_deadline.isChecked() else None
-        goal.progress_percent = self.progress_spin.value()
+        goal.progress_percent = self.progress_slider.value()
         goal.notes = self.notes_edit.toPlainText().strip()
         if goal.id is None:
             self.controller.db.long_term_goals.add(goal)
@@ -303,91 +340,104 @@ class LongTermGoalDialog(QDialog):
         self.controller.notify_changed()
         self.accept()
 
+    def _toggle_archive(self) -> None:
+        goal = self.goal
+        goal.archived_at = None if goal.archived_at else self.controller.today()
+        self.controller.db.long_term_goals.update(goal)
+        self.controller.notify_changed()
+        self.accept()
+
+    def _delete(self) -> None:
+        if confirm_delete(self, "Delete goal", f"Delete “{self.goal.title}”? This can't be undone."):
+            self.controller.db.long_term_goals.delete(self.goal.id)
+            self.controller.notify_changed()
+            self.accept()
+
 
 class LongTermGoalsTab(QWidget):
     def __init__(self, controller: AppController):
         super().__init__()
         self.controller = controller
-        self._goal_ids: list[int] = []
-
-        self.table = make_table(["Title", "Deadline", "Progress"])
-        self.table.doubleClicked.connect(self._edit)
-        self.show_archived = QCheckBox("Show archived")
-        self.show_archived.toggled.connect(self.refresh)
-
-        add_button = QPushButton("Add goal…")
-        add_button.clicked.connect(self._add)
-        edit_button = QPushButton("Edit…")
-        edit_button.clicked.connect(self._edit)
-        archive_button = QPushButton("Archive / Restore")
-        archive_button.clicked.connect(self._toggle_archive)
-        delete_button = QPushButton("Delete")
-        delete_button.clicked.connect(self._delete)
-
-        buttons = QHBoxLayout()
-        buttons.addWidget(self.show_archived)
-        buttons.addStretch()
-        for button in (add_button, edit_button, archive_button, delete_button):
-            buttons.addWidget(button)
+        self.list_section = Section(footer="Long-term goals have a deadline and progress you update yourself.")
+        self.show_archived = ToggleSwitch()
+        self.show_archived.toggled.connect(lambda _c: self.refresh())
+        archived_section = Section()
+        archived_section.add(Row("Show Archived", trailing=self.show_archived))
 
         layout = QVBoxLayout(self)
-        layout.addWidget(theme.muted_label("Long-term goals have a deadline and progress you update by hand."))
-        layout.addWidget(self.table, 1)
-        layout.addLayout(buttons)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(theme.SECTION_GAP)
+        layout.addWidget(self.list_section)
+        layout.addWidget(archived_section)
+        layout.addStretch(1)
 
         controller.data_changed.connect(self.refresh)
         self.refresh()
 
     def refresh(self) -> None:
         goals = self.controller.db.long_term_goals.list(include_archived=self.show_archived.isChecked())
-        self._goal_ids = [g.id for g in goals]
-        self.table.setRowCount(len(goals))
-        for row, goal in enumerate(goals):
-            deadline = goal.deadline.strftime("%d %b %Y") if goal.deadline else "–"
-            title = goal.title + ("  (archived)" if goal.archived_at else "")
-            for col, value in enumerate([title, deadline, f"{goal.progress_percent} %"]):
-                self.table.setItem(row, col, QTableWidgetItem(value))
-        self.table.resizeColumnsToContents()
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-
-    def _selected(self) -> LongTermGoal | None:
-        row = self.table.currentRow()
-        if not self.table.selectedItems() or not 0 <= row < len(self._goal_ids):
-            return None
-        return self.controller.db.long_term_goals.get(self._goal_ids[row])
+        today = self.controller.today()
+        card = self.list_section.card
+        card.clear()
+        if not goals:
+            card.add_padded(empty_state("No Long-term Goals", "Add something bigger you're working towards.",
+                                        "Add Goal", self._add), (M, 24, M, 12))
+        for goal in goals:
+            subtitle = deadline_text(goal.deadline, today)
+            if goal.archived_at:
+                subtitle = f"Archived {theme.short_date(goal.archived_at, year=True)}"
+            card.add(
+                Row(goal.title, subtitle, trailing=f"{goal.progress_percent} %", chevron=True,
+                    title_tone="secondary" if goal.archived_at else None,
+                    on_click=lambda g=goal.id: self._edit(g)),
+            )
 
     def _add(self) -> None:
         LongTermGoalDialog(self.controller, parent=self).exec()
 
-    def _edit(self) -> None:
-        goal = self._selected()
+    def _edit(self, goal_id: int) -> None:
+        goal = self.controller.db.long_term_goals.get(goal_id)
         if goal:
             LongTermGoalDialog(self.controller, goal, parent=self).exec()
-
-    def _toggle_archive(self) -> None:
-        goal = self._selected()
-        if goal:
-            goal.archived_at = None if goal.archived_at else self.controller.today()
-            self.controller.db.long_term_goals.update(goal)
-            self.controller.notify_changed()
-
-    def _delete(self) -> None:
-        goal = self._selected()
-        if not goal:
-            return
-        answer = QMessageBox.question(self, "Delete goal", f"Delete “{goal.title}”?")
-        if answer == QMessageBox.StandardButton.Yes:
-            self.controller.db.long_term_goals.delete(goal.id)
-            self.controller.notify_changed()
 
 
 class GoalsWindow(QWidget):
     def __init__(self, controller: AppController):
         super().__init__()
         self.setWindowTitle("Goals – DAPPP")
-        self.resize(640, 420)
-        tabs = QTabWidget()
-        tabs.addTab(StandingGoalsTab(controller), "Standing goals")
-        tabs.addTab(LongTermGoalsTab(controller), "Long-term goals")
+        self.resize(theme.WINDOW_WIDTH, 760)
+
+        self.screen_body = Screen("Goals")
+        self.standing = StandingGoalsTab(controller)
+        self.long_term = LongTermGoalsTab(controller)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.standing)
+        self.pages.addWidget(self.long_term)
+        self.segments = SegmentedControl(["Standing", "Long-term"])
+        self.segments.current_changed.connect(self.show_page)
+
+        add_button = IconButton("plus", "accent", 22, "Add goal")
+        add_button.clicked.connect(self._add)
+        self.screen_body.bar_right.addWidget(add_button)
+
+        self.screen_body.add(self.segments)
+        self.screen_body.add(self.pages)
+        self.screen_body.finish()
+        self.screen_body.content_layout.setSpacing(theme.SECTION_GAP - 8)
+
         layout = QVBoxLayout(self)
-        layout.addWidget(tabs)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.screen_body)
+
+    def show_page(self, index: int) -> None:
+        self.segments.set_current(index, animate=False)
+        self.pages.setCurrentIndex(index)
+        # Let the stack take the height of the visible page only.
+        for i in range(self.pages.count()):
+            page = self.pages.widget(i)
+            page.setSizePolicy(page.sizePolicy().horizontalPolicy(),
+                               page.sizePolicy().Policy.Preferred if i == index else page.sizePolicy().Policy.Ignored)
+        self.pages.adjustSize()
+
+    def _add(self) -> None:
+        (self.standing if self.pages.currentIndex() == 0 else self.long_term)._add()

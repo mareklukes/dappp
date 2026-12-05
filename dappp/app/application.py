@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtCore import QEvent, QObject
-from PySide6.QtWidgets import QApplication, QMessageBox, QStyleFactory, QSystemTrayIcon
+from PySide6.QtCore import QEvent, QObject, QTimer
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 from dappp import APP_NAME, __version__
 from dappp.app.controller import AppController
@@ -14,6 +14,7 @@ from dappp.app.tray import TrayIcon, windows_icon
 from dappp.core.models import SessionStatus
 from dappp.core.timeutils import format_duration
 from dappp.data.database import Database, default_db_path
+from dappp.ui.island import Island
 
 
 class QuitEventFilter(QObject):
@@ -41,8 +42,13 @@ class DapppApp:
 
         self.window = MainWindow(self.controller)
         self.tray: TrayIcon | None = None
+        self.island: Island | None = None
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray = TrayIcon(self.controller, self.window.show_and_raise, self.quit)
+            w = self.window
+            self.island = Island(self.controller, w.show_and_raise, w.open_history, w.open_entries,
+                                 w.open_goals, w.open_settings, self.quit)
+            self.tray.set_island(self.island)
             self.tray.show()
         else:
             # Without a tray there would be no way back to a hidden window.
@@ -53,7 +59,11 @@ class DapppApp:
         # Cmd+Q / "Quit" in the Dock sends a Quit event and closes all windows first.
         # Let the main window really close in that case (normally it only hides).
         qt_app.installEventFilter(self._quit_filter)
-        self.window.show()
+        if self.island is not None:
+            # The island is the main way in: drop it out of the menu bar once the icon has a position.
+            QTimer.singleShot(600, self.tray.show_island)
+        else:
+            self.window.show()
         if recovered:
             self._report_recovered(recovered)
 
@@ -101,14 +111,10 @@ class DapppApp:
 
 
 def choose_style(qt_app: QApplication) -> None:
-    """Use the native style on macOS; on other systems pick a modern style with dark mode support."""
-    if sys.platform == "darwin":
-        return
-    available = [name.lower() for name in QStyleFactory.keys()]
-    for wanted in ("windows11", "fusion"):
-        # setStyle returns None when the style cannot be created on this system.
-        if wanted in available and qt_app.setStyle(wanted) is not None:
-            return
+    """Fusion style + the app's own iOS-like theme (same look on macOS and Windows)."""
+    from dappp.ui.style import apply_theme
+
+    apply_theme(qt_app)
 
 
 def run() -> int:

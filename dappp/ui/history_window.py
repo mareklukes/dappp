@@ -1,25 +1,21 @@
-"""History window: heatmap for a longer period (30 / 90 / 365 days)."""
+"""History window: heatmap for a longer period (30 / 90 / 365 days) and its statistics."""
 
 from __future__ import annotations
 
 from datetime import date, timedelta
 from typing import Callable
 
-from PySide6.QtWidgets import (
-    QComboBox,
-    QHBoxLayout,
-    QLabel,
-    QScrollArea,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
 
 from dappp.app.controller import AppController
 from dappp.core.timeutils import format_duration
 from dappp.ui import theme
+from dappp.ui.components import Row, Screen, Section, SegmentedControl
 from dappp.ui.heatmap_widget import HeatmapLegend, HeatmapWidget
 
-PERIODS = [("Last 30 days", 30), ("Last 90 days", 90), ("Last year", 365)]
+PERIODS = [("30 Days", 30), ("90 Days", 90), ("Year", 365)]
+M = theme.MARGIN
 
 
 class HistoryWindow(QWidget):
@@ -27,65 +23,83 @@ class HistoryWindow(QWidget):
         super().__init__()
         self.controller = controller
         self.setWindowTitle("History – DAPPP")
+        self.resize(theme.WINDOW_WIDTH, 780)
 
-        self.period_combo = QComboBox()
-        for label, days in PERIODS:
-            self.period_combo.addItem(label, days)
-        self.period_combo.setCurrentIndex(1)
-        self.period_combo.currentIndexChanged.connect(self.refresh)
+        self.screen_body = Screen("History")
+        self.period_control = SegmentedControl([label for label, _ in PERIODS], current=1)
+        self.period_control.current_changed.connect(lambda _i: self.refresh())
 
-        self.heatmap = HeatmapWidget(cell_size=15, gap=3)
+        self.heatmap = HeatmapWidget(cell_size=17, gap=4, layout="github")
         self.heatmap.day_clicked.connect(open_day)
-        scroll = QScrollArea()
-        scroll.setWidget(self.heatmap)
-        scroll.setWidgetResizable(False)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self._scroll = scroll
+        holder = QWidget()
+        holder_layout = QHBoxLayout(holder)
+        holder_layout.setContentsMargins(0, 0, 0, 0)
+        holder_layout.addStretch()
+        holder_layout.addWidget(self.heatmap)
+        holder_layout.addStretch()
+        self._scroll = QScrollArea()
+        self._scroll.setWidget(holder)
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
-        self.stats_label = QLabel()
-        self.stats_label.setWordWrap(True)
+        heatmap_section = Section(footer="Tap a day to see its score, time and entries.")
+        box = QVBoxLayout()
+        box.setSpacing(12)
+        box.addWidget(self._scroll)
+        box.addWidget(HeatmapLegend())
+        heatmap_section.card.add_padded(box, (M, 14, M, 14))
 
-        top = QHBoxLayout()
-        top.addWidget(QLabel("Period:"))
-        top.addWidget(self.period_combo)
-        top.addStretch()
+        self.stats_section = Section("Summary")
+
+        self.screen_body.add(self.period_control)
+        self.screen_body.add(heatmap_section)
+        self.screen_body.add(self.stats_section)
+        self.screen_body.finish()
+        self.screen_body.content_layout.setSpacing(theme.SECTION_GAP - 8)
 
         layout = QVBoxLayout(self)
-        layout.addLayout(top)
-        layout.addWidget(scroll)
-        layout.addWidget(HeatmapLegend())
-        layout.addWidget(self.stats_label)
-        layout.addWidget(theme.muted_label("Hover over a day to see its score, click it to open the detail."))
-        layout.addStretch(1)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.screen_body)
+        self.setProperty("screen", True)
 
         controller.data_changed.connect(self.refresh)
         self.refresh()
 
+    def _days(self) -> int:
+        return PERIODS[self.period_control.current()][1]
+
     def refresh(self) -> None:
-        days = self.period_combo.currentData()
+        days = self._days()
         today = self.controller.today()
         first = today - timedelta(days=days - 1)
         summaries = self.controller.summaries.summaries(first, today)
         scores = {d: (s.score.total if s.score else None) for d, s in summaries.items()}
         self.heatmap.set_data(first, today, scores)
-        self.heatmap.adjustSize()
+        self.heatmap.setFixedSize(self.heatmap.sizeHint())
+        self._scroll.setFixedHeight(self.heatmap.sizeHint().height() + 10)
+        # Today is on the right: show the newest weeks first.
+        QTimer.singleShot(0, lambda: self._scroll.horizontalScrollBar().setValue(
+            self._scroll.horizontalScrollBar().maximum()))
 
-        # Fit the window to the heatmap (scrolls if the screen is too narrow).
-        hint = self.heatmap.sizeHint()
-        self._scroll.setMinimumHeight(hint.height() + 20)
-        self.resize(max(self.width(), min(hint.width() + 50, 1100)), self.sizeHint().height())
-
+        card = self.stats_section.card
+        card.clear()
         tracked = [s for s in summaries.values() if s.score]
-        if tracked:
-            average = sum(s.score.total for s in tracked) / len(tracked)
-            best = max(tracked, key=lambda s: s.score.total)
-            total_time = sum(s.total_seconds for s in tracked)
-            productive = sum(s.productive_seconds for s in tracked)
-            self.stats_label.setText(
-                f"Days with data: {len(tracked)} of {days}  ·  Average score: {average:.0f}  ·  "
-                f"Best day: {best.day.strftime('%d %b')} ({best.score.total:.0f})\n"
-                f"Tracked: {format_duration(total_time)}  ·  Productive: {format_duration(productive)}  ·  "
-                f"Current streak: {self.controller.summaries.streak(today)}"
-            )
-        else:
-            self.stats_label.setText("No data in this period yet.")
+        if not tracked:
+            card.add_padded(theme.text_label("No data in this period yet.", "subhead", "secondary"),
+                            (M, 12, M, 12))
+            return
+        average = sum(s.score.total for s in tracked) / len(tracked)
+        best = max(tracked, key=lambda s: s.score.total)
+        total_time = sum(s.total_seconds for s in tracked)
+        productive = sum(s.productive_seconds for s in tracked)
+        streak = self.controller.summaries.streak(today)
+        for title, value in (
+            ("Days tracked", f"{len(tracked)} of {days}"),
+            ("Average score", f"{average:.0f}"),
+            ("Best day", f"{theme.short_date(best.day)} · {best.score.total:.0f}"),
+            ("Tracked time", format_duration(total_time)),
+            ("Productive time", format_duration(productive)),
+            ("Current streak", f"{streak} {'day' if streak == 1 else 'days'}"),
+        ):
+            card.add(Row(title, trailing=value))

@@ -6,8 +6,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -16,16 +16,54 @@ from dappp.app.controller import AppController
 from dappp.core.goals import GoalProgress
 from dappp.core.summary import DaySummary
 from dappp.ui import theme
+from dappp.ui.components import Icon, IconButton, Section, clear_layout  # noqa: F401 (re-exported)
+
+M = theme.MARGIN
 
 
-def clear_layout(layout) -> None:
-    """Remove and delete all widgets from a layout."""
-    while layout.count():
-        item = layout.takeAt(0)
-        if item.widget():
-            item.widget().deleteLater()
-        elif item.layout():
-            clear_layout(item.layout())
+class _TitleLabel(QLabel):
+    """Wrapping title next to a check circle; clicking it toggles the box like the box's own text would."""
+
+    def __init__(self, text: str, box: QCheckBox, tone: str | None):
+        super().__init__(text)
+        self.setProperty("role", "body")
+        if tone:
+            self.setProperty("tone", tone)
+        self.setWordWrap(True)
+        self._box = box
+        if not box.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents):
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if (event.button() == Qt.MouseButton.LeftButton
+                and not self._box.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                and self.rect().contains(event.position().toPoint())):
+            self._box.toggle()
+
+
+def check_row(box: QCheckBox, title: str, trailing: QWidget | None = None, tone: str | None = None) -> QWidget:
+    """List row: round check, wrapping title, optional trailing widget.
+
+    The title is a separate label because a QCheckBox's own text cannot wrap, and one
+    long task would otherwise make the whole window wider than the screen.
+    """
+    row = QWidget()
+    row.setMinimumHeight(theme.ROW_HEIGHT)
+    layout = QHBoxLayout(row)
+    layout.setContentsMargins(M, 0, 6 if trailing is not None else M, 0)
+    layout.setSpacing(8)
+    box.setCursor(Qt.CursorShape.PointingHandCursor)
+    box.setProperty("bare", True)
+    box.setFixedSize(24, 24)
+    texts = QHBoxLayout()
+    texts.setContentsMargins(0, 10, 0, 10)
+    texts.setSpacing(10)
+    texts.addWidget(box, 0, Qt.AlignmentFlag.AlignTop)
+    texts.addWidget(_TitleLabel(title, box, tone), 1)
+    layout.addLayout(texts, 1)
+    if trailing is not None:
+        layout.addWidget(trailing, 0, Qt.AlignmentFlag.AlignVCenter)
+    return row
 
 
 class TodayGoalsWidget(QWidget):
@@ -33,67 +71,74 @@ class TodayGoalsWidget(QWidget):
         super().__init__(parent)
         self.controller = controller
 
-        self.goals_layout = QVBoxLayout()
-        self.goals_layout.setSpacing(2)
-        self.tasks_layout = QVBoxLayout()
-        self.tasks_layout.setSpacing(2)
+        self.goals_section = Section("Standing goals")
+        self.tasks_section = Section("Tasks for today")
 
         self.new_task_edit = QLineEdit()
-        self.new_task_edit.setPlaceholderText("Add a task for today and press Enter")
+        self.new_task_edit.setProperty("inline", True)
+        self.new_task_edit.setPlaceholderText("Add a task")
         self.new_task_edit.returnPressed.connect(self._add_task)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(theme.section_title("Standing goals"))
-        layout.addLayout(self.goals_layout)
-        layout.addSpacing(6)
-        layout.addWidget(theme.section_title("Tasks for today"))
-        layout.addLayout(self.tasks_layout)
-        layout.addWidget(self.new_task_edit)
+        layout.setSpacing(theme.SECTION_GAP)
+        layout.addWidget(self.goals_section)
+        layout.addWidget(self.tasks_section)
 
     # ------------------------------------------------------------ refresh
 
     def update_from(self, summary: DaySummary) -> None:
         """Rebuild the lists from today's summary and today's tasks."""
-        clear_layout(self.goals_layout)
+        card = self.goals_section.card
+        card.clear()
         if not summary.goals:
-            self.goals_layout.addWidget(theme.muted_label("No standing goals yet. Add them in Goals."))
+            card.add_padded(theme.text_label("No standing goals yet. Add them in Goals.", "subhead", "secondary",
+                                             wrap=True), (M, 12, M, 12))
         for progress in summary.goals:
-            self.goals_layout.addWidget(self._goal_checkbox(progress))
+            card.add(self._goal_row(progress), M + 34)
+        self.goals_section.set_footer("")
 
-        clear_layout(self.tasks_layout)
-        for task in self.controller.db.daily_tasks.for_day(summary.day):
-            self.tasks_layout.addLayout(self._task_row(task.id, task.title, task.is_done))
+        tasks = self.controller.db.daily_tasks.for_day(summary.day)
+        card = self.tasks_section.card
+        # keep the add-field (and its focus) alive while the list is rebuilt
+        self.new_task_edit.setParent(None)
+        card.clear()
+        for task in tasks:
+            card.add(self._task_row(task.id, task.title, task.is_done), M + 34)
+        card.add(self._add_row(), M + 34 if tasks else M)
 
-    def _goal_checkbox(self, progress: GoalProgress) -> QCheckBox:
+    def _goal_row(self, progress: GoalProgress) -> QWidget:
         goal = progress.goal
+        box = QCheckBox()
+        box.setChecked(progress.done)
+        trailing = None
         if progress.is_automatic:
             current = min(progress.current_minutes or 0, progress.target_minutes or 0)
-            text = f"{goal.title}  ·  {current:.0f}/{progress.target_minutes} min"
-            box = QCheckBox(text)
-            box.setChecked(progress.done)
+            trailing = theme.text_label(f"{current:.0f} / {progress.target_minutes} min", "subhead", "secondary")
+            trailing.setContentsMargins(0, 0, 10, 0)
             # Time goals are filled automatically: show the state but ignore clicks.
             box.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
             box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             box.setToolTip("Completed automatically from tracked time")
         else:
-            box = QCheckBox(goal.title)
-            box.setChecked(progress.done)
             box.toggled.connect(lambda checked, gid=goal.id: self._set_goal_checked(gid, checked))
-        return box
+        return check_row(box, goal.title, trailing)
 
-    def _task_row(self, task_id: int, title: str, done: bool) -> QHBoxLayout:
-        row = QHBoxLayout()
-        box = QCheckBox(title)
+    def _task_row(self, task_id: int, title: str, done: bool) -> QWidget:
+        box = QCheckBox()
         box.setChecked(done)
         box.toggled.connect(lambda checked: self._set_task_done(task_id, checked))
-        delete = QToolButton()
-        delete.setText("✕")
-        delete.setAutoRaise(True)
-        delete.setToolTip("Delete task")
+        delete = IconButton("xmark", "tertiary", 16, "Delete task")
         delete.clicked.connect(lambda: self._delete_task(task_id))
-        row.addWidget(box, 1)
-        row.addWidget(delete)
+        return check_row(box, title, delete, "secondary" if done else None)
+
+    def _add_row(self) -> QWidget:
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(M - 1, 0, M, 0)
+        layout.setSpacing(11)
+        layout.addWidget(Icon("plus.circle", "accent", 24))
+        layout.addWidget(self.new_task_edit, 1)
         return row
 
     # ------------------------------------------------------------ actions
@@ -109,6 +154,7 @@ class TodayGoalsWidget(QWidget):
         self.controller.db.daily_tasks.add(self.controller.today(), title)
         self.new_task_edit.clear()
         self.controller.notify_changed()
+        self.new_task_edit.setFocus()
 
     def _set_task_done(self, task_id: int, done: bool) -> None:
         self.controller.db.daily_tasks.set_done(task_id, done)

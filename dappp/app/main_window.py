@@ -1,4 +1,4 @@
-"""The small compact main window of the app."""
+"""The compact main window of the app (the "Today" screen)."""
 
 from __future__ import annotations
 
@@ -7,13 +7,8 @@ from datetime import date, timedelta
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
-    QFrame,
-    QGridLayout,
     QHBoxLayout,
-    QLabel,
     QMainWindow,
-    QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -21,6 +16,7 @@ from PySide6.QtWidgets import (
 from dappp import APP_NAME
 from dappp.app.controller import AppController
 from dappp.ui import theme
+from dappp.ui.components import Card, Icon, Screen, Section, TabBarButton, button, hairline
 from dappp.ui.day_detail_dialog import DayDetailDialog
 from dappp.ui.entries_window import EntriesWindow
 from dappp.ui.goals_window import GoalsWindow
@@ -32,13 +28,50 @@ from dappp.ui.timer_widget import TimerWidget
 from dappp.ui.today_goals_widget import TodayGoalsWidget
 
 HEATMAP_DAYS = 30
+M = theme.MARGIN
 
 
-def separator() -> QFrame:
-    line = QFrame()
-    line.setFrameShape(QFrame.Shape.HLine)
-    line.setFrameShadow(QFrame.Shadow.Sunken)
-    return line
+class StatsCard(Card):
+    """Today's score and the streak, side by side."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.score_label = theme.text_label("–", "title1")
+        self.score_caption = theme.text_label("of 100", "footnote", "secondary")
+        self.streak_label = theme.text_label("0", "title1")
+        self.streak_unit = theme.text_label("days", "footnote", "secondary")
+        self.streak_hint = theme.text_label("", "footnote", "secondary")
+        self.flame = Icon("flame", "orange", 20, 2.0)
+
+        def column(title: str, value_row: QHBoxLayout, hint: QWidget) -> QVBoxLayout:
+            box = QVBoxLayout()
+            box.setSpacing(2)
+            box.addWidget(theme.text_label(title, "subhead", "secondary"))
+            box.addLayout(value_row)
+            box.addWidget(hint)
+            return box
+
+        score_row = QHBoxLayout()
+        score_row.setSpacing(6)
+        score_row.addWidget(self.score_label, 0, Qt.AlignmentFlag.AlignBaseline)
+        score_row.addWidget(self.score_caption, 0, Qt.AlignmentFlag.AlignBaseline)
+        score_row.addStretch()
+        streak_row = QHBoxLayout()
+        streak_row.setSpacing(6)
+        streak_row.addWidget(self.flame, 0, Qt.AlignmentFlag.AlignVCenter)
+        streak_row.addWidget(self.streak_label, 0, Qt.AlignmentFlag.AlignBaseline)
+        streak_row.addWidget(self.streak_unit, 0, Qt.AlignmentFlag.AlignBaseline)
+        streak_row.addStretch()
+
+        divider = hairline(vertical=True)
+
+        row = QHBoxLayout()
+        row.setSpacing(M)
+        self.score_hint = theme.text_label("", "footnote", "secondary")
+        row.addLayout(column("Score", score_row, self.score_hint), 1)
+        row.addWidget(divider)
+        row.addLayout(column("Streak", streak_row, self.streak_hint), 1)
+        self.add_padded(row, (M, 14, M, 14))
 
 
 class MainWindow(QMainWindow):
@@ -49,77 +82,56 @@ class MainWindow(QMainWindow):
         self._windows: dict[str, QWidget] = {}
 
         self.setWindowTitle(APP_NAME)
-        self.resize(400, 760)
+        self.resize(theme.WINDOW_WIDTH, 844)
+        self.setMinimumWidth(360)
 
-        # --- header: today's score and streak
-        self.score_label = QLabel("–")
-        self.score_label.setFont(theme.scaled_font(self.font(), 2.4, bold=True))
-        self.streak_label = QLabel("")
-        self.streak_label.setFont(theme.scaled_font(self.font(), 1.4, bold=True))
-        self.streak_hint = theme.muted_label("")
-        header = QGridLayout()
-        header.addWidget(theme.muted_label("Today's score"), 0, 0)
-        header.addWidget(self.score_label, 1, 0)
-        header.addWidget(theme.muted_label("Streak"), 0, 1, Qt.AlignmentFlag.AlignRight)
-        header.addWidget(self.streak_label, 1, 1, Qt.AlignmentFlag.AlignRight)
-        header.addWidget(self.streak_hint, 2, 1, Qt.AlignmentFlag.AlignRight)
+        self.screen_body = Screen("Today", theme.long_date(controller.today()))
+
+        # --- summary
+        self.stats = StatsCard()
+        self.score_label = self.stats.score_label
+        self.streak_label = self.stats.streak_label
+        self.streak_hint = self.stats.streak_hint
 
         # --- main parts
         self.timer_widget = TimerWidget(controller)
-        self.heatmap = HeatmapWidget(cell_size=18, gap=4)
+        self.heatmap = HeatmapWidget(cell_size=30, gap=6, layout="calendar")
         self.heatmap.day_clicked.connect(self.open_day_detail)
         self.today_goals = TodayGoalsWidget(controller)
         self.long_term_goals = LongTermGoalsWidget(controller)
 
+        see_all = button("See All", "header")
+        see_all.clicked.connect(self.open_history)
+        heatmap_section = Section(f"Last {HEATMAP_DAYS} days", trailing=see_all)
         heatmap_box = QVBoxLayout()
-        heatmap_box.addWidget(theme.section_title(f"Last {HEATMAP_DAYS} days"))
-        heatmap_row = QHBoxLayout()
-        heatmap_row.addWidget(self.heatmap)
-        heatmap_row.addStretch()
-        heatmap_box.addLayout(heatmap_row)
+        heatmap_box.setSpacing(12)
+        heatmap_box.addWidget(self.heatmap)
         heatmap_box.addWidget(HeatmapLegend())
+        heatmap_section.card.add_padded(heatmap_box, (M, 12, M, 14))
 
-        content = QWidget()
-        content_layout = QVBoxLayout(content)
-        content_layout.setContentsMargins(14, 12, 14, 12)
-        content_layout.setSpacing(10)
-        content_layout.addLayout(header)
-        content_layout.addWidget(self.timer_widget)
-        content_layout.addWidget(separator())
-        content_layout.addLayout(heatmap_box)
-        content_layout.addWidget(separator())
-        content_layout.addWidget(self.today_goals)
-        content_layout.addWidget(separator())
-        content_layout.addWidget(self.long_term_goals)
-        content_layout.addStretch()
+        timer_section = Section(card=self.timer_widget)
 
-        scroll = QScrollArea()
-        scroll.setWidget(content)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body = self.screen_body
+        body.add(self.stats)
+        body.add(timer_section)
+        body.add(heatmap_section)
+        body.add(self.today_goals)
+        body.add(self.long_term_goals)
+        body.finish()
 
-        # --- bottom bar with the other windows
-        buttons = QHBoxLayout()
-        buttons.setContentsMargins(10, 6, 10, 10)
-        for text, handler in (
-            ("History", self.open_history),
-            ("Entries", self.open_entries),
-            ("Goals", self.open_goals),
-            ("Settings", self.open_settings),
+        # --- tab bar with the other windows
+        body.show_bottom_bar()
+        body.bottom_layout.setContentsMargins(4, 0, 4, 0)
+        body.bottom_layout.setSpacing(0)
+        for text, icon, handler in (
+            ("History", "calendar", self.open_history),
+            ("Entries", "list", self.open_entries),
+            ("Goals", "target", self.open_goals),
+            ("Settings", "gear", self.open_settings),
         ):
-            button = QPushButton(text)
-            button.clicked.connect(handler)
-            buttons.addWidget(button)
+            body.bottom_layout.addWidget(TabBarButton(text, icon, handler))
 
-        central = QWidget()
-        central_layout = QVBoxLayout(central)
-        central_layout.setContentsMargins(0, 0, 0, 0)
-        central_layout.setSpacing(0)
-        central_layout.addWidget(scroll, 1)
-        central_layout.addWidget(separator())
-        central_layout.addLayout(buttons)
-        self.setCentralWidget(central)
+        self.setCentralWidget(body)
 
         controller.data_changed.connect(self.refresh)
         self.refresh()
@@ -128,6 +140,7 @@ class MainWindow(QMainWindow):
 
     def refresh(self) -> None:
         today = self.controller.today()
+        self.screen_body.set_title("Today", theme.long_date(today))
         first = today - timedelta(days=HEATMAP_DAYS - 1)
         summaries = self.controller.summaries.summaries(first, today)
         scores = {d: (s.score.total if s.score else None) for d, s in summaries.items()}
@@ -135,12 +148,26 @@ class MainWindow(QMainWindow):
 
         today_summary = summaries[today]
         self.score_label.setText(theme.format_score(scores[today]))
-        self.score_label.setToolTip("\n".join(today_summary.score.explanation) if today_summary.score else "No data today yet")
+        self.stats.score_caption.setVisible(scores[today] is not None)
+        self.score_label.setToolTip(
+            "\n".join(today_summary.score.explanation) if today_summary.score else "No data today yet"
+        )
+
+        goals = today_summary.goals
+        if scores[today] is None:
+            hint = "start the timer to score"
+        elif goals:
+            hint = f"{today_summary.goals_done} of {len(goals)} goals done"
+        else:
+            hint = "no standing goals"
+        self.stats.score_hint.setText(hint)
 
         streak = self.controller.summaries.streak(today)
-        self.streak_label.setText(f"🔥 {streak} {'day' if streak == 1 else 'days'}")
+        self.streak_label.setText(str(streak))
+        self.stats.streak_unit.setText("day" if streak == 1 else "days")
+        self.stats.flame.set_icon("flame", "orange" if streak else "tertiary")
         threshold = self.controller.db.settings.get("streak_threshold")
-        self.streak_hint.setText(f"days with score ≥ {threshold}")
+        self.streak_hint.setText(f"score {threshold}+ each day")
 
         self.today_goals.update_from(today_summary)
         self.long_term_goals.refresh()

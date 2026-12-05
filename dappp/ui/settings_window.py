@@ -1,25 +1,19 @@
-"""Settings: categories (name, colour, productive) and the streak threshold."""
+"""Settings: categories (name, colour, productive, archived), the streak threshold and data."""
 
 from __future__ import annotations
 
 import sqlite3
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
-    QCheckBox,
+    QAbstractButton,
     QColorDialog,
-    QFormLayout,
-    QGroupBox,
+    QGridLayout,
     QHBoxLayout,
-    QHeaderView,
-    QInputDialog,
-    QLabel,
+    QLineEdit,
     QMessageBox,
-    QPushButton,
     QSpinBox,
-    QTableWidget,
-    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -27,19 +21,157 @@ from PySide6.QtWidgets import (
 from dappp.app.controller import AppController
 from dappp.core.models import Category
 from dappp.ui import theme
+from dappp.ui.components import ColorDot, Row, Screen, Section, Sheet, ToggleSwitch, button, form_row
 
-COL_NAME, COL_COLOR, COL_PRODUCTIVE, COL_ARCHIVED = range(4)
-NEW_CATEGORY_COLORS = ["#F5A623", "#50C8C6", "#B8E986", "#D0021B", "#8B572A", "#4A90E2"]
+# iOS system colours, used as the swatches for categories.
+SWATCHES = ["#FF3B30", "#FF9500", "#FFCC00", "#34C759", "#00C7BE", "#30B0C7",
+            "#007AFF", "#5856D6", "#AF52DE", "#FF2D55", "#A2845E", "#8E8E93"]
+NEW_CATEGORY_COLORS = ["#FF9500", "#30B0C7", "#34C759", "#FF2D55", "#A2845E", "#5856D6"]
+M = theme.MARGIN
 
 
-def centered(widget: QWidget) -> QWidget:
-    """Wrap a widget so it is centred in a table cell."""
-    holder = QWidget()
-    layout = QHBoxLayout(holder)
-    layout.setContentsMargins(0, 0, 0, 0)
-    layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    layout.addWidget(widget)
-    return holder
+def compact_path(path) -> str:
+    """Path with the home folder shortened to ~ (full path is in the tooltip)."""
+    from pathlib import Path
+
+    text = str(path)
+    home = str(Path.home())
+    if text.startswith(home):
+        text = "~" + text[len(home):]
+    return text
+
+
+class Swatch(QAbstractButton):
+    """Round colour button; the selected one gets a ring."""
+
+    picked = Signal(str)
+
+    def __init__(self, hex_color: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.hex_color = hex_color
+        self.setCheckable(True)
+        self.setFixedSize(QSize(36, 36))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(hex_color.upper())
+        self.clicked.connect(lambda: self.picked.emit(self.hex_color))
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(self.hex_color))
+        inset = 6 if self.isChecked() else 3
+        painter.drawEllipse(QRectF(self.rect()).adjusted(inset, inset, -inset, -inset))
+        if self.isChecked():
+            pen = QPen(QColor(self.hex_color))
+            pen.setWidthF(2)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QRectF(self.rect()).adjusted(1.5, 1.5, -1.5, -1.5))
+        painter.end()
+
+
+class CategorySheet(Sheet):
+    """Edit name, colour and flags of a category (or create a new one)."""
+
+    def __init__(self, controller: AppController, category: Category | None, siblings: list[Category],
+                 parent: QWidget | None = None):
+        super().__init__("Edit Category" if category else "New Category", "Save" if category else "Add", parent)
+        self.controller = controller
+        self.category = category
+        self.siblings = siblings
+        self.color = category.color if category else NEW_CATEGORY_COLORS[len(siblings) % len(NEW_CATEGORY_COLORS)]
+
+        self.name_edit = QLineEdit(category.name if category else "")
+        self.name_edit.setProperty("inline", True)
+        self.name_edit.setPlaceholderText("Name")
+        self.preview = ColorDot(self.color, 14)
+        name_row = QWidget()
+        name_layout = QHBoxLayout(name_row)
+        name_layout.setContentsMargins(M, 0, M, 0)
+        name_layout.setSpacing(12)
+        name_layout.addWidget(self.preview)
+        name_layout.addWidget(self.name_edit, 1)
+        name_section = Section()
+        name_section.add(name_row)
+        self.add(name_section)
+
+        colors_section = Section("Colour")
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(8)
+        self.swatches: list[Swatch] = []
+        palette = list(SWATCHES)
+        if self.color.upper() not in (c.upper() for c in palette):
+            palette[-1] = self.color
+        for i, hex_color in enumerate(palette):
+            swatch = Swatch(hex_color)
+            swatch.picked.connect(self._pick)
+            grid.addWidget(swatch, i // 6, i % 6)
+            self.swatches.append(swatch)
+        colors_section.card.add_padded(grid, (M, 12, M, 12))
+        custom = button("Custom Colour…", "row")
+        custom.clicked.connect(self._custom)
+        colors_section.add(custom)
+        self.add(colors_section)
+
+        self.productive = ToggleSwitch(category.is_productive if category else True)
+        self.archived = ToggleSwitch(category.is_archived if category else False)
+        flags = Section(footer="Time in unproductive categories lowers the score. Archived categories are "
+                               "hidden from the timer but kept in history.")
+        flags.add(form_row("Productive", self.productive))
+        if category:
+            flags.add(form_row("Archived", self.archived))
+        self.add(flags)
+        self._sync_swatches()
+
+    def _pick(self, hex_color: str) -> None:
+        self.color = hex_color
+        self._sync_swatches()
+
+    def _sync_swatches(self) -> None:
+        for swatch in self.swatches:
+            swatch.setChecked(swatch.hex_color.upper() == self.color.upper())
+            swatch.update()
+        self.preview.set_color(self.color)
+
+    def _custom(self) -> None:
+        name = self.name_edit.text().strip() or "category"
+        color = QColorDialog.getColor(QColor(self.color), self, f"Colour of {name}")
+        if color.isValid():
+            self.color = color.name()
+            self.swatches[-1].hex_color = self.color
+            self._sync_swatches()
+
+    def on_confirm(self) -> None:
+        name = self.name_edit.text().strip()
+        if not name:
+            QMessageBox.warning(self, "DAPPP", "Please enter a name.")
+            return
+        category = self.category
+        if category and self.archived.isChecked() and not category.is_archived:
+            active = [c for c in self.siblings if not c.is_archived]
+            if len(active) <= 1:
+                QMessageBox.information(self, "DAPPP", "At least one category must stay active.")
+                return
+            running = self.controller.sessions.current()
+            if running and running.category_id == category.id:
+                QMessageBox.information(self, "DAPPP", "This category is used by the running session.")
+                return
+        try:
+            if category is None:
+                self.controller.db.categories.add(name, self.color, is_productive=self.productive.isChecked())
+            else:
+                category.name = name
+                category.color = self.color
+                category.is_productive = self.productive.isChecked()
+                category.is_archived = self.archived.isChecked()
+                self.controller.db.categories.update(category)
+        except sqlite3.IntegrityError:
+            QMessageBox.warning(self, "DAPPP", f"A category named “{name}” already exists.")
+            return
+        self.controller.notify_changed()
+        self.accept()
 
 
 class SettingsWindow(QWidget):
@@ -47,56 +179,37 @@ class SettingsWindow(QWidget):
         super().__init__()
         self.controller = controller
         self.setWindowTitle("Settings – DAPPP")
-        self.resize(560, 480)
+        self.resize(theme.WINDOW_WIDTH, 780)
         self._categories: list[Category] = []
-        self._loading = False
 
-        # --- categories
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Name", "Colour", "Productive", "Archived"])
-        self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionMode(QTableWidget.SelectionMode.NoSelection)
-        self.table.horizontalHeader().setSectionResizeMode(COL_NAME, QHeaderView.ResizeMode.Stretch)
-        self.table.itemChanged.connect(self._on_name_edited)
+        self.screen_body = Screen("Settings")
+        self.categories_section = Section("Categories")
 
-        add_button = QPushButton("Add category…")
-        add_button.clicked.connect(self._add_category)
-        category_buttons = QHBoxLayout()
-        category_buttons.addWidget(theme.muted_label("Double-click a name to rename it."))
-        category_buttons.addStretch()
-        category_buttons.addWidget(add_button)
-
-        categories_box = QGroupBox("Categories")
-        categories_layout = QVBoxLayout(categories_box)
-        categories_layout.addWidget(self.table)
-        categories_layout.addLayout(category_buttons)
-        categories_layout.addWidget(theme.muted_label(
-            "Time in unproductive categories lowers the score. Archived categories "
-            "are hidden from the timer but kept in history."
-        ))
-
-        # --- scoring
         self.threshold_spin = QSpinBox()
+        self.threshold_spin.setProperty("inline", True)
         self.threshold_spin.setRange(0, 200)
+        self.threshold_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        self.threshold_spin.setAlignment(Qt.AlignmentFlag.AlignRight)
+        self.threshold_spin.setFixedWidth(72)
         self.threshold_spin.valueChanged.connect(self._on_threshold_changed)
-        scoring_box = QGroupBox("Score and streak")
-        scoring_form = QFormLayout(scoring_box)
-        scoring_form.addRow("Streak threshold:", self.threshold_spin)
-        scoring_form.addRow("", theme.muted_label("A day keeps the streak when its score is at least this value."))
+        streak_section = Section("Streak", footer="A day keeps the streak when its score is at least this value.")
+        streak_section.add(form_row("Minimum score", self.threshold_spin))
 
-        # --- data
-        data_box = QGroupBox("Data")
-        data_layout = QVBoxLayout(data_box)
-        path_label = QLabel(f"Database: {controller.db.path}")
-        path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        path_label.setWordWrap(True)
-        data_layout.addWidget(path_label)
-        data_layout.addWidget(theme.muted_label("All data stays on this computer."))
+        data_section = Section("Data", footer="All data stays on this computer.")
+        path_row = Row("Database", compact_path(controller.db.path))
+        path_row.subtitle_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        path_row.subtitle_label.setProperty("role", "footnote")
+        path_row.setToolTip(str(controller.db.path))
+        data_section.add(path_row)
+
+        self.screen_body.add(self.categories_section)
+        self.screen_body.add(streak_section)
+        self.screen_body.add(data_section)
+        self.screen_body.finish()
 
         layout = QVBoxLayout(self)
-        layout.addWidget(categories_box, 1)
-        layout.addWidget(scoring_box)
-        layout.addWidget(data_box)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.screen_body)
 
         controller.data_changed.connect(self.refresh)
         self.refresh()
@@ -104,96 +217,34 @@ class SettingsWindow(QWidget):
     # ------------------------------------------------------------ refresh
 
     def refresh(self) -> None:
-        if self.table.state() == QTableWidget.State.EditingState:
-            return  # do not interrupt renaming
-        self._loading = True
         self._categories = self.controller.categories(include_archived=True)
-        self.table.setRowCount(len(self._categories))
-        for row, category in enumerate(self._categories):
-            name_item = QTableWidgetItem(category.name)
-            name_item.setFlags(name_item.flags() | Qt.ItemFlag.ItemIsEditable)
-            self.table.setItem(row, COL_NAME, name_item)
-
-            color_button = QPushButton()
-            color_button.setIcon(theme.color_icon(category.color, 14))
-            color_button.setText(category.color.upper())
-            color_button.clicked.connect(lambda _=False, c=category: self._pick_color(c))
-            self.table.setCellWidget(row, COL_COLOR, color_button)
-
-            productive = QCheckBox()
-            productive.setChecked(category.is_productive)
-            productive.toggled.connect(lambda value, c=category: self._set_flag(c, "is_productive", value))
-            self.table.setCellWidget(row, COL_PRODUCTIVE, centered(productive))
-
-            archived = QCheckBox()
-            archived.setChecked(category.is_archived)
-            archived.toggled.connect(lambda value, c=category: self._set_flag(c, "is_archived", value))
-            self.table.setCellWidget(row, COL_ARCHIVED, centered(archived))
-        self.table.resizeColumnsToContents()
-        self.table.horizontalHeader().setSectionResizeMode(COL_NAME, QHeaderView.ResizeMode.Stretch)
+        card = self.categories_section.card
+        card.clear()
+        for category in self._categories:
+            details = "Productive" if category.is_productive else "Unproductive"
+            if category.is_archived:
+                details += " · Archived"
+            card.add(
+                Row(category.name, details, leading=ColorDot(category.color, 12), chevron=True,
+                    title_tone="secondary" if category.is_archived else None,
+                    on_click=lambda c=category: self._edit(c)),
+                M + 24,
+            )
+        add = button("Add Category", "row")
+        add.clicked.connect(self._add_category)
+        card.add(add, M + 24)
 
         self.threshold_spin.blockSignals(True)
         self.threshold_spin.setValue(int(self.controller.db.settings.get("streak_threshold")))
         self.threshold_spin.blockSignals(False)
-        self._loading = False
 
     # ------------------------------------------------------------ actions
 
-    def _save(self, category: Category) -> bool:
-        try:
-            self.controller.db.categories.update(category)
-        except sqlite3.IntegrityError:
-            QMessageBox.warning(self, "DAPPP", f"A category named “{category.name}” already exists.")
-            self.refresh()
-            return False
-        self.controller.notify_changed()
-        return True
-
-    def _on_name_edited(self, item: QTableWidgetItem) -> None:
-        if self._loading or item.column() != COL_NAME:
-            return
-        category = self._categories[item.row()]
-        name = item.text().strip()
-        if not name:
-            self.refresh()
-            return
-        if name != category.name:
-            category.name = name
-            self._save(category)
-
-    def _pick_color(self, category: Category) -> None:
-        color = QColorDialog.getColor(QColor(category.color), self, f"Colour of {category.name}")
-        if color.isValid():
-            category.color = color.name()
-            self._save(category)
-
-    def _set_flag(self, category: Category, attribute: str, value: bool) -> None:
-        if attribute == "is_archived" and value:
-            active = [c for c in self._categories if not c.is_archived]
-            if len(active) <= 1:
-                QMessageBox.information(self, "DAPPP", "At least one category must stay active.")
-                self.refresh()
-                return
-            running = self.controller.sessions.current()
-            if running and running.category_id == category.id:
-                QMessageBox.information(self, "DAPPP", "This category is used by the running session.")
-                self.refresh()
-                return
-        setattr(category, attribute, value)
-        self._save(category)
+    def _edit(self, category: Category) -> None:
+        CategorySheet(self.controller, category, self._categories, self).exec()
 
     def _add_category(self) -> None:
-        name, ok = QInputDialog.getText(self, "New category", "Name:")
-        name = name.strip()
-        if not ok or not name:
-            return
-        color = NEW_CATEGORY_COLORS[len(self._categories) % len(NEW_CATEGORY_COLORS)]
-        try:
-            self.controller.db.categories.add(name, color, is_productive=True)
-        except sqlite3.IntegrityError:
-            QMessageBox.warning(self, "DAPPP", f"A category named “{name}” already exists.")
-            return
-        self.controller.notify_changed()
+        CategorySheet(self.controller, None, self._categories, self).exec()
 
     def _on_threshold_changed(self, value: int) -> None:
         self.controller.db.settings.set("streak_threshold", value)

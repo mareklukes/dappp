@@ -13,7 +13,7 @@ from __future__ import annotations
 import sys
 from typing import Callable
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QIcon, QPainter, QPixmap, QPolygonF
 from PySide6.QtWidgets import QMenu, QMessageBox, QSystemTrayIcon
 
@@ -134,6 +134,7 @@ class TrayIcon(QSystemTrayIcon):
         self.setContextMenu(menu)
 
         self._show_window = show_window
+        self._island = None
         self.activated.connect(self._on_activated)
 
         controller.tick.connect(self.refresh)
@@ -183,8 +184,37 @@ class TrayIcon(QSystemTrayIcon):
         else:
             self._run(self.controller.start_session)()
 
+    def set_island(self, island) -> None:
+        """Use the Control Center style island instead of the plain menu.
+
+        macOS: any click on the menu-bar icon opens the island (the island has Quit).
+        Windows: left click opens the island, double click the window, right click the menu.
+        """
+        self._island = island
+        if IS_MAC:
+            self.setContextMenu(None)
+
+    def anchor(self) -> QRect:
+        """Screen rectangle of the icon (falls back to the top-right corner)."""
+        rect = self.geometry()
+        if rect.isValid() and not rect.isEmpty():
+            return rect
+        from PySide6.QtGui import QGuiApplication
+
+        area = QGuiApplication.primaryScreen().geometry()
+        return QRect(area.right() - 120, area.top(), 24, 24)
+
+    def show_island(self) -> None:
+        if self._island is not None and not self._island.isVisible():
+            self._island.toggle_at(self.anchor())
+
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
-        # On macOS a click opens the menu; on Windows a click opens the window.
+        if self._island is not None and reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.Context if IS_MAC else QSystemTrayIcon.ActivationReason.Unknown,
+        ):
+            self._island.toggle_at(self.anchor())
+            return
         if IS_MAC:
             return
         if reason in (
