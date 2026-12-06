@@ -50,7 +50,7 @@ def seed(controller, rich: bool = True) -> None:
     db.long_term_goals.add(LongTermGoal(None, "Pass the driving test", today + timedelta(days=12), 30))
     db.long_term_goals.add(LongTermGoal(None, "Read 12 books this year", None, 80))
 
-    first_task = db.daily_tasks.add(today, "Send the report to Mr. Šic")
+    first_task = db.daily_tasks.add(today, "Send the project report")
     db.daily_tasks.add(today, "Buy a new notebook")
     db.daily_tasks.set_done(first_task, True)
 

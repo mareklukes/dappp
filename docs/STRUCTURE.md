@@ -29,6 +29,8 @@ Krátký přehled pro prezentaci: co dělá která složka a soubor, jak se poč
 | `requirements.txt` | Závislosti: PySide6 (Qt) a pytest. |
 | `pyproject.toml` | Název projektu a nastavení pytestu. |
 | `docs/` | Dokumentace. |
+| `tools/screenshots.py` | Vykreslí všechny obrazovky do PNG s ukázkovými daty (skutečnou databázi nepoužívá). |
+| `DESIGN_LOG.md`, `design/` | Záznam o návrhu vzhledu a snímky obrazovek z jednotlivých kol. |
 | `tests/` | Automatické testy. |
 
 ### `dappp/` – samotná aplikace
@@ -42,24 +44,35 @@ Krátký přehled pro prezentaci: co dělá která složka a soubor, jak se poč
 
 | Soubor | Účel |
 |---|---|
-| `application.py` | Vytvoří databázi, controller, hlavní okno a tray ikonu. Po pádu uzavře rozběhnuté session. Řeší ukončení aplikace. |
+| `application.py` | Vytvoří databázi, controller, hlavní okno, ikonu v liště a panel. Po pádu uzavře rozběhnuté session. Řeší ukončení aplikace. |
 | `controller.py` | `AppController` propojuje UI s logikou. Má signály `data_changed` (obnov okna), `session_changed` a `tick` (každou sekundu). Každých 30 s zapisuje heartbeat. |
-| `main_window.py` | Kompaktní hlavní okno: skóre, streak, časovač, heatmapa 30 dní, cíle, tlačítka na další okna. Zavření okno jen skryje. |
-| `tray.py` | Ikona v horní liště macOS (ve Windows v oznamovací oblasti). Na macOS ukazuje běžící čas přímo v liště. |
+| `main_window.py` | Hlavní okno Today: skóre, streak, časovač, heatmapa 30 dní, cíle, spodní lišta s dalšími okny. Zavření okno jen skryje. |
+| `tray.py` | Ikona v horní liště macOS (ve Windows v oznamovací oblasti). Na macOS ukazuje běžící čas přímo v liště. Kliknutí otevře panel (`ui/island.py`). |
 
-### `dappp/ui/` – widgety a další okna
+### `dappp/ui/` – vzhled, widgety a další okna
+
+Design systém (společný vzhled pro celou aplikaci):
 
 | Soubor | Účel |
 |---|---|
-| `theme.py` | Barvy heatmapy pro světlý a tmavý režim, převod skóre na odstín, pomocné funkce pro vzhled. |
-| `heatmap_widget.py` | Heatmapa ve stylu GitHubu (sloupce = týdny, řádky = dny). Tooltip s datem a skóre, kliknutí otevře detail. |
+| `theme.py` | Jediné místo s barvami (světlý a tmavý režim), velikostmi písma a rozestupy. Převod skóre na odstín heatmapy. |
+| `style.py` | Z hodnot v `theme.py` vytvoří styl celé aplikace (Qt style sheet) a při změně světlý / tmavý ho vymění. |
+| `components.py` | Společné prvky: karty a seznamy, přepínače, posuvník, horní lišta s velkým nadpisem, dialogy (Cancel · Title · Save). |
+| `icons.py` | Čárové ikony jako SVG, barví se podle režimu. |
+
+Panel, okna a widgety:
+
+| Soubor | Účel |
+|---|---|
+| `island.py` | Panel z horní lišty: časovač, skóre, streak, cíle a úkoly na dnešek, graf 30 dní, tlačítka do oken. |
+| `heatmap_widget.py` | Heatmapa ve dvou podobách: kalendář (hlavní okno) a ve stylu GitHubu (History; sloupce = týdny, řádky = dny). Tooltip s datem a skóre, kliknutí otevře detail. |
 | `timer_widget.py` | Časovač: kategorie, popis, čas, Start / Pause / Stop. |
 | `today_goals_widget.py` | Stálé cíle na dnešek a krátkodobé úkoly na dnešek. |
-| `long_term_goals_widget.py` | Dlouhodobé cíle s termínem a progress barem (dvojklik = změna procenta). |
-| `history_window.py` | Okno History: heatmapa za 30 / 90 / 365 dní a statistiky. |
+| `long_term_goals_widget.py` | Dlouhodobé cíle s termínem a progress barem (kliknutí = změna procenta posuvníkem). |
+| `history_window.py` | Okno History: přepínač 30 dní / 90 dní / rok, heatmapa a souhrn období. |
 | `day_detail_dialog.py` | Detail dne: rozpad skóre, čas podle kategorií, cíle, záznamy. |
-| `entries_window.py` | Okno Entries: záznamy vybraného dne, přidat / upravit / smazat. |
-| `entry_dialog.py` | Formulář jednoho záznamu (od–do, kategorie, popis) s kontrolou překryvu. |
+| `entries_window.py` | Okno Entries: seznam záznamů vybraného dne, kliknutí = úprava, „+“ = nový záznam. |
+| `entry_dialog.py` | Formulář jednoho záznamu (od–do, kategorie, popis) s kontrolou překryvu a smazáním. |
 | `goals_window.py` | Okno Goals: správa stálých a dlouhodobých cílů. |
 | `settings_window.py` | Okno Settings: kategorie (název, barva, produktivní, archivace) a hranice streaku. |
 
@@ -139,7 +152,7 @@ Příklad: 3 h produktivně ze 4 h (75 %) a 1 ze 2 cílů (50 %) → 0,7 × 75 +
 
 **Vyměnitelnost:** zbytek aplikace volá jen rozhraní `ScoringStrategy.score_day(DayInput) -> DayScore | None`.
 Nový vzorec = nová třída se stejnou metodou a změna jednoho řádku ve funkci `default_strategy()`.
-`DayScore` obsahuje i textové vysvětlení (`explanation`), které se zobrazí v detailu dne.
+`DayScore` obsahuje i textové vysvětlení (`explanation`), které se ukáže po najetí myší na skóre.
 
 **Streak** (`streak.py`): počet dní v řadě se skóre ≥ hranice (výchozí 60, mění se v Settings).
 Den bez dat sérii přeruší. Dnešek ji nepřeruší, dokud neskončí (ráno nespadne streak na 0).
